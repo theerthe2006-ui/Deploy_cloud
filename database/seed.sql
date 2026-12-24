@@ -1,0 +1,2 @@
+-- Seed data is intentionally handled by backend/src/database/init.js.
+-- It inserts the default administrator only when no admin account exists.

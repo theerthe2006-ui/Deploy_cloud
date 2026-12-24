@@ -1,0 +1,2 @@
+-- Reference schema. The authoritative repeat-safe initializer is backend/src/database/init.js.
+-- Run `npm run db:init` from backend to create the database, tables, constraints and indexes.
