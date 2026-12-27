@@ -75,9 +75,54 @@ try {
  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
  CONSTRAINT fk_activity_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
  INDEX idx_activity_created (created_at)
+) ENGINE=InnoDB`,
+`CREATE TABLE IF NOT EXISTS project_env_vars (
+ id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ project_id BIGINT UNSIGNED NOT NULL,
+ environment ENUM('development','staging','production') NOT NULL DEFAULT 'development',
+ var_key VARCHAR(120) NOT NULL,
+ var_value VARCHAR(2000) NOT NULL DEFAULT '',
+ is_masked TINYINT(1) NOT NULL DEFAULT 0,
+ description VARCHAR(255) NULL,
+ updated_by BIGINT UNSIGNED NULL,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+ CONSTRAINT fk_env_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+ CONSTRAINT fk_env_user FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE SET NULL,
+ UNIQUE KEY uq_project_env_key (project_id, environment, var_key),
+ INDEX idx_env_project (project_id)
 ) ENGINE=InnoDB`
   ];
   for (const sql of statements) await connection.query(sql);
+
+  const columnMigrations = [
+    ['projects', 'source_type', "ENUM('github','git','local_folder','local_zip') NOT NULL DEFAULT 'github'"],
+    ['projects', 'workspace_rel_path', 'VARCHAR(255) NULL'],
+    ['projects', 'detected_framework', 'VARCHAR(80) NULL'],
+    ['projects', 'build_context', "VARCHAR(255) NOT NULL DEFAULT '.'"],
+    ['projects', 'dockerfile_path', "VARCHAR(255) NOT NULL DEFAULT 'Dockerfile'"],
+    ['projects', 'build_command', 'VARCHAR(255) NULL'],
+    ['projects', 'app_port', 'INT UNSIGNED NULL'],
+    ['projects', 'source_file_count', 'INT UNSIGNED NULL'],
+    ['projects', 'source_size_bytes', 'BIGINT UNSIGNED NULL'],
+    ['pipelines', 'build_logs', 'MEDIUMTEXT NULL'],
+    ['deployments', 'container_id', 'VARCHAR(128) NULL'],
+    ['deployments', 'container_name', 'VARCHAR(160) NULL'],
+    ['deployments', 'host_port', 'INT UNSIGNED NULL'],
+    ['deployments', 'app_port', 'INT UNSIGNED NULL'],
+    ['deployments', 'health_status', 'VARCHAR(64) NULL'],
+    ['deployments', 'deploy_logs', 'MEDIUMTEXT NULL'],
+  ];
+
+  for (const [table, column, definition] of columnMigrations) {
+    const [cols] = await connection.execute(
+      `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND COLUMN_NAME=? LIMIT 1`,
+      [dbName, table, column]
+    );
+    if (cols.length === 0) {
+      await connection.query(`ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`);
+    }
+  }
 
   const [admins] = await connection.execute("SELECT id FROM users WHERE role='admin' LIMIT 1");
   if (admins.length === 0) {

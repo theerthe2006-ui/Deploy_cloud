@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ExternalLink,
   Eye,
@@ -15,7 +16,9 @@ import {
 } from 'lucide-react';
 import api, { messageOf } from '../services/api';
 import { useToast } from '../context/ToastContext';
+import CreateProjectWizard from '../components/CreateProjectWizard';
 import {
+  CardSkeleton,
   ConfirmDialog,
   Empty,
   EnvBadge,
@@ -23,13 +26,12 @@ import {
   Notice,
   PageTitle,
   Pager,
-  Spinner,
   Status,
   TableRegion,
+  TableSkeleton,
 } from '../components/UI';
 import {
   formatDate,
-  formatDateTime,
   getPreferences,
   getRepoLabel,
 } from '../utils/format';
@@ -42,9 +44,32 @@ const BLANK_FORM = {
   status: 'active',
 };
 
+function validateProjectForm(form) {
+  const errors = {};
+  const name = form.name.trim();
+  if (!name) errors.name = 'Project name is required.';
+  else if (name.length < 3) errors.name = 'Project name must be at least 3 characters.';
+  else if (name.length > 140) errors.name = 'Project name must be 140 characters or fewer.';
+
+  const repo = form.repository_url.trim();
+  if (repo) {
+    try {
+      const parsed = new URL(repo);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        errors.repository_url = 'Repository URL must start with https:// or http://.';
+      }
+    } catch {
+      errors.repository_url = 'Enter a valid URL starting with https:// or http://.';
+    }
+  }
+
+  return errors;
+}
+
 export default function Projects() {
   const toast = useToast();
   const prefs = getPreferences();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -52,6 +77,7 @@ export default function Projects() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [envFilter, setEnvFilter] = useState('');
   const [sortBy, setSortBy] = useState('created_at:desc');
   const [viewMode, setViewMode] = useState(prefs.projectsView || 'table');
   const [page, setPage] = useState(1);
@@ -60,10 +86,10 @@ export default function Projects() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(BLANK_FORM);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const [detailProject, setDetailProject] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -84,6 +110,7 @@ export default function Projects() {
         params: {
           search: debouncedSearch,
           status: statusFilter,
+          environment: envFilter,
           page,
           limit: viewMode === 'cards' ? 9 : 8,
           sort,
@@ -101,15 +128,16 @@ export default function Projects() {
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, statusFilter, page, sortBy, viewMode]);
+  }, [debouncedSearch, statusFilter, envFilter, page, sortBy, viewMode]);
 
   useEffect(() => {
     loadProjects();
   }, [loadProjects]);
 
-  function openModal(item = null) {
+  const openModal = useCallback((item = null) => {
     setEditing(item);
     setFormError('');
+    setFieldErrors({});
     setForm(
       item
         ? {
@@ -122,12 +150,34 @@ export default function Projects() {
         : BLANK_FORM
     );
     setModalOpen(true);
-  }
+  }, []);
+
+  const closeModal = useCallback(() => {
+    setModalOpen(false);
+    setFormError('');
+    setFieldErrors({});
+  }, []);
+
+  // Support /projects?new=1 shortcut from Dashboard
+  useEffect(() => {
+    if (searchParams.get('new') === '1') {
+      openModal(null);
+      const next = new URLSearchParams(searchParams);
+      next.delete('new');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams, openModal]);
 
   async function handleSave(e) {
     e.preventDefault();
-    setSaving(true);
+    const errs = validateProjectForm(form);
+    setFieldErrors(errs);
     setFormError('');
+    if (Object.keys(errs).length > 0) {
+      return;
+    }
+
+    setSaving(true);
     const payload = {
       name: form.name.trim(),
       repository_url: form.repository_url.trim(),
@@ -135,18 +185,23 @@ export default function Projects() {
       environment: form.environment,
       status: form.status,
     };
+
     try {
       if (editing) {
         await api.put(`/projects/${editing.id}`, payload);
         toast.success(`Project "${payload.name}" updated.`);
       } else {
         await api.post('/projects', payload);
-        toast.success(`Project "${payload.name}" created.`);
+        toast.success(`Project "${payload.name}" created and saved to MySQL.`);
+        setPage(1);
+        setSortBy('created_at:desc');
       }
-      setModalOpen(false);
-      loadProjects();
+      closeModal();
+      await loadProjects();
     } catch (err) {
-      setFormError(messageOf(err));
+      const msg = messageOf(err);
+      setFormError(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -159,7 +214,7 @@ export default function Projects() {
       await api.delete(`/projects/${deleteTarget.id}`);
       toast.success(`Project "${deleteTarget.name}" deleted.`);
       setDeleteTarget(null);
-      loadProjects();
+      await loadProjects();
     } catch (err) {
       toast.error(messageOf(err));
     } finally {
@@ -167,14 +222,16 @@ export default function Projects() {
     }
   }
 
+  const hasActiveFilters = Boolean(debouncedSearch || statusFilter || envFilter);
+
   return (
     <>
       <PageTitle
-        eyebrow="APPLICATION CATALOG"
+        eyebrow="OVERVIEW · APPLICATION CATALOG"
         title="Projects"
-        description="Organize containerized applications, repositories, and target environments."
+        description="Organize containerized applications, repositories, and target environments persisted in MySQL."
         action={
-          <button type="button" className="primary-btn" onClick={() => openModal()}>
+          <button type="button" className="primary-btn" onClick={() => openModal(null)}>
             <Plus size={16} aria-hidden="true" />
             <span>Create project</span>
           </button>
@@ -195,7 +252,7 @@ export default function Projects() {
               type="search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search projects by name or description…"
+              placeholder="Search projects by name, description, or repo…"
               aria-label="Search projects"
             />
             {search && (
@@ -209,6 +266,21 @@ export default function Projects() {
               </button>
             )}
           </div>
+
+          <select
+            className="toolbar-select"
+            value={envFilter}
+            onChange={(e) => {
+              setEnvFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filter by environment"
+          >
+            <option value="">All environments</option>
+            <option value="development">Development</option>
+            <option value="staging">Staging</option>
+            <option value="production">Production</option>
+          </select>
 
           <select
             className="toolbar-select"
@@ -239,6 +311,7 @@ export default function Projects() {
             <option value="name:asc">Name A–Z</option>
             <option value="name:desc">Name Z–A</option>
             <option value="status:asc">Status</option>
+            <option value="environment:asc">Environment</option>
           </select>
 
           <div className="toolbar-spacer" />
@@ -276,19 +349,23 @@ export default function Projects() {
         </div>
 
         {loading ? (
-          <Spinner label="Loading projects…" />
+          viewMode === 'cards' ? (
+            <CardSkeleton count={6} label="Loading projects…" />
+          ) : (
+            <TableSkeleton rows={5} cols={6} label="Loading projects…" />
+          )
         ) : items.length === 0 ? (
           <Empty
             icon={Layers3}
             title="No projects found"
             text={
-              debouncedSearch || statusFilter
-                ? 'Try clearing or adjusting your search query and status filter.'
+              hasActiveFilters
+                ? 'Try clearing or adjusting your search query and filters.'
                 : 'Create your first project to begin tracking CI/CD pipeline runs and deployments.'
             }
             action={
-              !debouncedSearch && !statusFilter ? (
-                <button type="button" className="primary-btn btn-sm" onClick={() => openModal()}>
+              !hasActiveFilters ? (
+                <button type="button" className="primary-btn btn-sm" onClick={() => openModal(null)}>
                   <Plus size={14} aria-hidden="true" />
                   <span>Create project</span>
                 </button>
@@ -299,6 +376,7 @@ export default function Projects() {
                   onClick={() => {
                     setSearch('');
                     setStatusFilter('');
+                    setEnvFilter('');
                   }}
                 >
                   Clear filters
@@ -316,22 +394,23 @@ export default function Projects() {
                       {proj.name?.[0]?.toUpperCase() || 'P'}
                     </div>
                     <div className="entity-copy">
-                      <span className="entity-title">{proj.name}</span>
+                      <Link to={`/projects/${proj.id}`} className="entity-title entity-link">
+                        {proj.name}
+                      </Link>
                       <span className="entity-sub">
                         {proj.owner_name ? `Owner: ${proj.owner_name}` : `ID #${proj.id}`}
                       </span>
                     </div>
                   </div>
                   <div className="table-actions">
-                    <button
-                      type="button"
+                    <Link
+                      to={`/projects/${proj.id}`}
                       className="icon-btn"
-                      title="View details"
-                      aria-label={`View details for ${proj.name}`}
-                      onClick={() => setDetailProject(proj)}
+                      title="Open project workspace"
+                      aria-label={`Open workspace for ${proj.name}`}
                     >
                       <Eye size={15} aria-hidden="true" />
-                    </button>
+                    </Link>
                     <button
                       type="button"
                       className="icon-btn info"
@@ -402,7 +481,9 @@ export default function Projects() {
                           {proj.name?.[0]?.toUpperCase() || 'P'}
                         </div>
                         <div className="entity-copy">
-                          <span className="entity-title">{proj.name}</span>
+                          <Link to={`/projects/${proj.id}`} className="entity-title entity-link">
+                            {proj.name}
+                          </Link>
                           <span className="entity-sub">
                             {proj.repository_url ? (
                               <a href={proj.repository_url} target="_blank" rel="noreferrer">
@@ -430,15 +511,14 @@ export default function Projects() {
                     </td>
                     <td data-label="Actions" className="right">
                       <div className="table-actions">
-                        <button
-                          type="button"
+                        <Link
+                          to={`/projects/${proj.id}`}
                           className="icon-btn"
-                          title="View details"
-                          aria-label={`View details for ${proj.name}`}
-                          onClick={() => setDetailProject(proj)}
+                          title="Open project workspace"
+                          aria-label={`Open workspace for ${proj.name}`}
                         >
                           <Eye size={15} aria-hidden="true" />
-                        </button>
+                        </Link>
                         <button
                           type="button"
                           className="icon-btn info"
@@ -474,14 +554,25 @@ export default function Projects() {
         />
       </section>
 
-      {modalOpen && (
+      {modalOpen && !editing && (
+        <CreateProjectWizard
+          onClose={closeModal}
+          onCreated={() => {
+            setPage(1);
+            setSortBy('created_at:desc');
+            loadProjects();
+          }}
+        />
+      )}
+
+      {modalOpen && editing && (
         <Modal
-          title={editing ? 'Edit project' : 'Create new project'}
-          subtitle="Configure project metadata, repository link, and default environment."
-          onClose={() => setModalOpen(false)}
+          title="Edit project"
+          subtitle="Configure project metadata, repository link, and target environment."
+          onClose={closeModal}
           size="md"
         >
-          <form className="form-grid" onSubmit={handleSave}>
+          <form className="form-grid" onSubmit={handleSave} noValidate>
             {formError && (
               <div className="span-2">
                 <Notice type="error" onClose={() => setFormError('')}>
@@ -490,33 +581,52 @@ export default function Projects() {
               </div>
             )}
 
-            <div className="field span-2">
-              <label htmlFor="proj-name">Project name</label>
+            <div className={`field span-2 ${fieldErrors.name ? 'has-error' : ''}`}>
+              <label htmlFor="proj-name">
+                Project name <span className="required-mark">*</span>
+              </label>
               <span className="field-hint">3–140 characters</span>
               <input
                 id="proj-name"
-                required
-                minLength={3}
-                maxLength={140}
                 value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, name: e.target.value }));
+                  if (fieldErrors.name) setFieldErrors((prev) => ({ ...prev, name: '' }));
+                }}
                 placeholder="e.g. Customer Portal API"
+                aria-invalid={Boolean(fieldErrors.name)}
+                maxLength={140}
                 autoFocus
               />
-              <span className="field-error">Project name must be between 3 and 140 characters.</span>
+              {fieldErrors.name && (
+                <span className="inline-field-error" role="alert">
+                  {fieldErrors.name}
+                </span>
+              )}
             </div>
 
-            <div className="field span-2">
+            <div className={`field span-2 ${fieldErrors.repository_url ? 'has-error' : ''}`}>
               <label htmlFor="proj-repo">Repository URL (optional)</label>
-              <span className="field-hint">Include https:// if linking a Git repository</span>
+              <span className="field-hint">Include https:// or http:// if linking a Git repository</span>
               <input
                 id="proj-repo"
                 type="url"
                 value={form.repository_url}
-                onChange={(e) => setForm({ ...form, repository_url: e.target.value })}
+                onChange={(e) => {
+                  setForm((prev) => ({ ...prev, repository_url: e.target.value }));
+                  if (fieldErrors.repository_url) {
+                    setFieldErrors((prev) => ({ ...prev, repository_url: '' }));
+                  }
+                }}
                 placeholder="https://github.com/organization/repository"
+                aria-invalid={Boolean(fieldErrors.repository_url)}
+                maxLength={500}
               />
-              <span className="field-error">Enter a valid URL starting with https:// or http://.</span>
+              {fieldErrors.repository_url && (
+                <span className="inline-field-error" role="alert">
+                  {fieldErrors.repository_url}
+                </span>
+              )}
             </div>
 
             <div className="field span-2">
@@ -525,17 +635,18 @@ export default function Projects() {
                 id="proj-desc"
                 rows={3}
                 value={form.description}
-                onChange={(e) => setForm({ ...form, description: e.target.value })}
+                onChange={(e) => setForm((prev) => ({ ...prev, description: e.target.value }))}
                 placeholder="Briefly describe this service or application…"
+                maxLength={4000}
               />
             </div>
 
             <div className="field">
-              <label htmlFor="proj-env">Environment</label>
+              <label htmlFor="proj-env">Deployment environment</label>
               <select
                 id="proj-env"
                 value={form.environment}
-                onChange={(e) => setForm({ ...form, environment: e.target.value })}
+                onChange={(e) => setForm((prev) => ({ ...prev, environment: e.target.value }))}
               >
                 <option value="development">Development</option>
                 <option value="staging">Staging</option>
@@ -548,7 +659,7 @@ export default function Projects() {
               <select
                 id="proj-status"
                 value={form.status}
-                onChange={(e) => setForm({ ...form, status: e.target.value })}
+                onChange={(e) => setForm((prev) => ({ ...prev, status: e.target.value }))}
               >
                 <option value="active">Active</option>
                 <option value="paused">Paused</option>
@@ -560,7 +671,7 @@ export default function Projects() {
               <button
                 type="button"
                 className="secondary-btn"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 disabled={saving}
               >
                 Cancel
@@ -574,77 +685,10 @@ export default function Projects() {
         </Modal>
       )}
 
-      {detailProject && (
-        <Modal
-          title={detailProject.name}
-          subtitle={`Project #${detailProject.id} · Created ${formatDate(detailProject.created_at)}`}
-          onClose={() => setDetailProject(null)}
-          size="md"
-        >
-          <div className="detail-grid">
-            <div className="detail-item">
-              <small>Environment</small>
-              <span>
-                <EnvBadge value={detailProject.environment} />
-              </span>
-            </div>
-            <div className="detail-item">
-              <small>Status</small>
-              <span>
-                <Status value={detailProject.status} />
-              </span>
-            </div>
-            <div className="detail-item">
-              <small>Owner</small>
-              <span>{detailProject.owner_name || '—'}</span>
-            </div>
-            <div className="detail-item">
-              <small>Last Updated</small>
-              <span>{formatDateTime(detailProject.updated_at || detailProject.created_at)}</span>
-            </div>
-            <div className="detail-item span-2">
-              <small>Repository URL</small>
-              {detailProject.repository_url ? (
-                <a href={detailProject.repository_url} target="_blank" rel="noreferrer">
-                  {detailProject.repository_url}
-                </a>
-              ) : (
-                <span className="muted">Not configured</span>
-              )}
-            </div>
-            <div className="detail-item span-2">
-              <small>Description</small>
-              <span>{detailProject.description || 'No description added.'}</span>
-            </div>
-          </div>
-          <div className="form-actions" style={{ marginTop: 18 }}>
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => setDetailProject(null)}
-            >
-              Close
-            </button>
-            <button
-              type="button"
-              className="primary-btn"
-              onClick={() => {
-                const target = detailProject;
-                setDetailProject(null);
-                openModal(target);
-              }}
-            >
-              <Pencil size={15} aria-hidden="true" />
-              <span>Edit project</span>
-            </button>
-          </div>
-        </Modal>
-      )}
-
       {deleteTarget && (
         <ConfirmDialog
           title="Delete project?"
-          message={`Are you sure you want to delete "${deleteTarget.name}"? All associated pipeline runs and deployment records will be permanently removed.`}
+          message={`Are you sure you want to delete "${deleteTarget.name}"? All associated pipeline runs, deployment records, and environment variables will be permanently removed.`}
           confirmLabel="Delete project"
           busy={deleting}
           onCancel={() => setDeleteTarget(null)}

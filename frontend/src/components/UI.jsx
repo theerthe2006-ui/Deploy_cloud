@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   AlertTriangle,
@@ -30,6 +31,66 @@ export function Spinner({ label = 'Loading data…', compact = false }) {
     <div className={`loading ${compact ? 'loading-compact' : ''}`} role="status" aria-live="polite">
       <LoaderCircle size={compact ? 17 : 20} className="spin" aria-hidden="true" />
       <span>{label}</span>
+    </div>
+  );
+}
+
+export function TableSkeleton({ rows = 5, cols = 5, label = 'Loading table data…' }) {
+  return (
+    <div className="skeleton-wrap" role="status" aria-label={label}>
+      <div className="skeleton-head">
+        {Array.from({ length: cols }).map((_, c) => (
+          <span key={c} className="skeleton-bar skeleton-bar-sm" />
+        ))}
+      </div>
+      {Array.from({ length: rows }).map((_, r) => (
+        <div className="skeleton-row" key={r}>
+          {Array.from({ length: cols }).map((_, c) => (
+            <span
+              key={c}
+              className={`skeleton-bar ${c === 0 ? 'skeleton-bar-wide' : ''}`}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function CardSkeleton({ count = 6, label = 'Loading cards…' }) {
+  return (
+    <div className="card-grid skeleton-grid" role="status" aria-label={label}>
+      {Array.from({ length: count }).map((_, idx) => (
+        <div className="skeleton-card" key={idx}>
+          <div className="skeleton-card-top">
+            <span className="skeleton-avatar" />
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span className="skeleton-bar skeleton-bar-wide" />
+              <span className="skeleton-bar skeleton-bar-sm" style={{ width: '50%' }} />
+            </div>
+          </div>
+          <span className="skeleton-bar" style={{ width: '92%' }} />
+          <span className="skeleton-bar" style={{ width: '70%' }} />
+          <div className="skeleton-card-foot">
+            <span className="skeleton-bar skeleton-bar-sm" style={{ width: 68 }} />
+            <span className="skeleton-bar skeleton-bar-sm" style={{ width: 68 }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function MetricSkeleton({ count = 4 }) {
+  return (
+    <div className="metric-grid" role="status" aria-label="Loading metrics…">
+      {Array.from({ length: count }).map((_, idx) => (
+        <div className="metric-card skeleton-metric" key={idx}>
+          <span className="skeleton-bar skeleton-bar-sm" style={{ width: '55%' }} />
+          <span className="skeleton-bar skeleton-bar-lg" style={{ width: '38%', marginTop: 10 }} />
+          <span className="skeleton-bar skeleton-bar-sm" style={{ width: '72%', marginTop: 10 }} />
+        </div>
+      ))}
     </div>
   );
 }
@@ -87,7 +148,12 @@ export function MetricCard({ label, value, subtitle, icon: Icon, tone = 'blue', 
   );
 }
 
-export function Empty({ icon: Icon = Search, title = 'Nothing here yet', text = 'Create your first item to get started.', action }) {
+export function Empty({
+  icon: Icon = Search,
+  title = 'Nothing here yet',
+  text = 'Create your first item to get started.',
+  action,
+}) {
   return (
     <div className="empty-state">
       <div className="empty-icon" aria-hidden="true">
@@ -114,99 +180,101 @@ export function TableRegion({ label, children, compact = false }) {
 }
 
 /**
- * Native <dialog> modal following modern web accessibility patterns:
- * - showModal() for focus containment, inert background, top-layer, and Esc handling
- * - closedby="any" progressive enhancement with pointerdown/pointerup fallback
- * - overscroll-behavior: contain prevents scroll chaining
+ * Accessible enterprise modal rendered via React Portal into document.body.
+ * Avoids native <dialog>.close() async event quirks under React 18 StrictMode
+ * and parent re-renders while typing in form inputs.
  */
 export function Modal({ title, subtitle, children, onClose, size = 'md' }) {
-  const dialogRef = useRef(null);
+  const modalRef = useRef(null);
+  const onCloseRef = useRef(onClose);
+  const pressedBackdropRef = useRef(false);
   const titleId = useId();
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-
-    if (!dialog.open) {
-      dialog.setAttribute('closedby', 'any');
-      try {
-        dialog.showModal();
-      } catch {
-        // Fallback if browser already considers it open
-      }
-    }
-
-    const handleClose = () => {
-      dialog.returnValue = '';
-      onClose?.();
-    };
-
-    const handleCancel = (e) => {
-      e.preventDefault();
-      dialog.close();
-    };
-
-    // Light dismiss fallback for browsers lacking <dialog closedby="any">
-    let pressedOutside = false;
-    const isOutside = (e) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    const handlePointerDown = (e) => {
-      if (!('closedBy' in HTMLDialogElement.prototype)) {
-        pressedOutside = isOutside(e);
-      }
-    };
-    const handlePointerUp = (e) => {
-      if (!('closedBy' in HTMLDialogElement.prototype) && pressedOutside && isOutside(e)) {
-        dialog.close();
-      }
-      pressedOutside = false;
-    };
-
-    // Native closedby click check when supported: clicks on ::backdrop target dialog itself
-    dialog.addEventListener('close', handleClose);
-    dialog.addEventListener('cancel', handleCancel);
-    dialog.addEventListener('pointerdown', handlePointerDown);
-    dialog.addEventListener('pointerup', handlePointerUp);
-
-    return () => {
-      dialog.removeEventListener('close', handleClose);
-      dialog.removeEventListener('cancel', handleCancel);
-      dialog.removeEventListener('pointerdown', handlePointerDown);
-      dialog.removeEventListener('pointerup', handlePointerUp);
-      if (dialog.open) {
-        dialog.close();
-      }
-    };
+    onCloseRef.current = onClose;
   }, [onClose]);
 
-  return (
-    <dialog
-      ref={dialogRef}
-      className={`df-dialog df-dialog-${size}`}
-      aria-labelledby={titleId}
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    const prevActive = document.activeElement;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCloseRef.current?.();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    // Focus first focusable control inside the modal after mount
+    const raf = window.requestAnimationFrame(() => {
+      const container = modalRef.current;
+      if (!container) return;
+      const autoEl = container.querySelector('[autofocus], [data-autofocus]');
+      if (autoEl && typeof autoEl.focus === 'function') {
+        autoEl.focus();
+      } else {
+        const first = container.querySelector(
+          'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])'
+        );
+        first?.focus?.();
+      }
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      if (prevActive && typeof prevActive.focus === 'function') {
+        prevActive.focus();
+      }
+    };
+  }, []);
+
+  return createPortal(
+    <div
+      className="df-modal-backdrop"
+      role="presentation"
+      onMouseDown={(e) => {
+        pressedBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (pressedBackdropRef.current && e.target === e.currentTarget) {
+          onCloseRef.current?.();
+        }
+        pressedBackdropRef.current = false;
+      }}
     >
-      <div className="df-dialog-inner">
-        <div className="df-dialog-head">
-          <div>
-            <h1 id={titleId} className="df-dialog-title">
-              {title}
-            </h1>
-            {subtitle && <p className="df-dialog-subtitle">{subtitle}</p>}
+      <div
+        ref={modalRef}
+        className={`df-dialog df-dialog-${size}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
+        <div className="df-dialog-inner">
+          <div className="df-dialog-head">
+            <div>
+              <h2 id={titleId} className="df-dialog-title">
+                {title}
+              </h2>
+              {subtitle && <p className="df-dialog-subtitle">{subtitle}</p>}
+            </div>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => onCloseRef.current?.()}
+              aria-label="Close dialog"
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => dialogRef.current?.close()}
-            aria-label="Close dialog"
-          >
-            <X size={18} aria-hidden="true" />
-          </button>
+          <div className="df-dialog-body">{children}</div>
         </div>
-        <div className="df-dialog-body">{children}</div>
       </div>
-    </dialog>
+    </div>,
+    document.body
   );
 }
 

@@ -171,7 +171,7 @@ export default function Dashboard() {
               <RefreshCw size={15} className={refreshing ? 'spin' : ''} aria-hidden="true" />
               <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
             </button>
-            <Link className="primary-btn" to="/projects">
+            <Link className="primary-btn" to="/projects?new=1">
               <Plus size={16} aria-hidden="true" />
               <span>New project</span>
             </Link>
@@ -428,7 +428,7 @@ export default function Dashboard() {
               title="No projects yet"
               text="Create your first project to organize builds and deployments."
               action={
-                <Link to="/projects" className="primary-btn btn-sm">
+                <Link to="/projects?new=1" className="primary-btn btn-sm">
                   <Plus size={14} aria-hidden="true" /> Create project
                 </Link>
               }

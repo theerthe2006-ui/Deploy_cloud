@@ -7,9 +7,10 @@
     "dev": "nodemon server.js",
     "start": "node server.js",
     "db:init": "node src/database/init.js",
-    "check": "node --check server.js && node --check src/app.js && node --check src/database/init.js && node --check src/routes/activity.js"
+    "check": "node --check server.js && node --check src/app.js && node --check src/database/init.js && node --check src/routes/auth.js && node --check src/routes/projects.js && node --check src/routes/pipelines.js && node --check src/routes/deployments.js && node --check src/routes/dashboard.js && node --check src/routes/activity.js && node --check src/routes/users.js && node --check src/routes/envVars.js"
   },
   "dependencies": {
+    "adm-zip": "^0.6.1",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
@@ -18,6 +19,7 @@
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "morgan": "^1.10.0",
+    "multer": "^2.5.0",
     "mysql2": "^3.11.5"
   },
   "devDependencies": {
